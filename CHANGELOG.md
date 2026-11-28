@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.6
+
+- 媒体桥接 · RH / Setup · RH: a video with no audio track (VHS gives an empty or unreadable waveform) now loads as "no soundtrack" instead of crashing Setup when it trims the reference video (`'NoneType' object is not subscriptable`). Same fix as the standard edition.
+
 ## v1.5
 
 - 制作包分镜加载器 · RH: shots now run like 分镜提示词 · RH (ported from the standard edition). The native 生成后操作 (increment / decrement / randomize / fixed, shown as 生成顺序控制) is replaced by 生成方式: 顺序生成 (default) / 手动设置, and 分镜序号 becomes a text field.
