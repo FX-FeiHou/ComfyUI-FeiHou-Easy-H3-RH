@@ -4224,6 +4224,12 @@ def _reference_conditioning(bundle, prompt, width, height, length, ref_image_siz
         while count % 17 != 5:
             count -= 1
         frames = _resize_video_frames(frames[:count], canvas_w, canvas_h)
+        if face_blur and item is videos[0]:
+            # H3 原生 with @face_blur (H3 动作迁移预处理): blur the source face of
+            # reference video 1, so <Video 1> carries motion and framing while the
+            # face and its expressions come from the pictures and the prompt.
+            frames = remake_mode.blur_faces(media_options.as_float_frames(frames), face_blur, face_detector,
+                                            people_key=face_people)
         video_latent = None if text_only else bundle.video_vae.encode(frames)
         audio_latent = None
         audio_t = 0

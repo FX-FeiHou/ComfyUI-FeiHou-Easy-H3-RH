@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.7
+
+- H3动作迁移预处理 · RH: 原片脸部模糊 now also works for H3 原生 blocks (no Remake): a block without `@mode swap` that writes `@face_blur 1–5` / `auto` blurs the face of reference video 1 before it is encoded as `<Video 1>`. Blocks without `@face_blur` run unblurred as before. Same change as the standard edition.
+
 ## v1.6
 
 - 媒体桥接 · RH / Setup · RH: a video with no audio track (VHS gives an empty or unreadable waveform) now loads as "no soundtrack" instead of crashing Setup when it trims the reference video (`'NoneType' object is not subscriptable`). Same fix as the standard edition.
