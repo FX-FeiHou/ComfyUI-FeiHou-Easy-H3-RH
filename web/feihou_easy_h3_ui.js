@@ -10,6 +10,7 @@ import {
 const NODE_CLASS = "FeiHouEasyH3RH";
 const CORE_CLASS = "FeiHouEasyH3RHSetup";
 const MEDIA_CLASS = "FeiHouEasyH3RHMedia";
+const BRIDGE_CLASS = "FeiHouEasyH3RHMediaBridge";
 const REMIX_LOADER_CLASS = "FeiHouEasyH3RHRemixLoader";
 const CORE_MEDIA_INPUT = "h3_media";
 const CORE_TITLE = "FeiHou Easy H3 Setup · RH";
@@ -341,11 +342,15 @@ function isMediaNode(node) {
     return nodeMatchesClass(node, MEDIA_CLASS, MEDIA_TITLE, "__feihouRHH3MediaNodeInstalled");
 }
 
+function isBridgeNode(node) {
+    return nodeMatchesClass(node, BRIDGE_CLASS, "", "");
+}
+
 // The Media node that feeds a Core node (direct link, Reroute, or KJ Set/Get).
 
-function mediaHostNode(node, depth = 0) {
+function mediaHostNode(node, depth = 0, matches = isMediaNode) {
     if (!node || depth > 8) return null;
-    if (isMediaNode(node)) return node;
+    if (matches(node)) return node;
     const graph = node.graph || app.graph;
     let input = null;
     if (isCoreNode(node)) input = (node.inputs || []).find((item) => String(item?.name || "") === CORE_MEDIA_INPUT);
@@ -353,13 +358,18 @@ function mediaHostNode(node, depth = 0) {
     else if (String(node.type || "") === "GetNode") {
         const name = node.widgets?.[0]?.value;
         const setter = (graph?._nodes || []).find((item) => String(item?.type || "") === "SetNode" && item.widgets?.[0]?.value === name);
-        return setter ? mediaHostNode(setter, depth + 1) : null;
+        return setter ? mediaHostNode(setter, depth + 1, matches) : null;
     } else if (String(node.type || "") === "SetNode") input = node.inputs?.[0];
     if (!input || input.link == null) return null;
     const link = getNativeGraphLink(graph, input.link);
     const originId = link?.origin_id ?? link?.originId;
     const origin = originId == null ? null : graph?.getNodeById?.(originId);
-    return origin ? mediaHostNode(origin, depth + 1) : null;
+    return origin ? mediaHostNode(origin, depth + 1, matches) : null;
+}
+
+// The Media Bridge · RH that feeds a Core node, found the same way.
+function bridgeHostNode(node) {
+    return isCoreNode(node) ? mediaHostNode(node, 0, isBridgeNode) : null;
 }
 
 // Where media edits for this node are stored (Core -> its Media node).
@@ -370,7 +380,7 @@ function mediaStoreNode(node) {
 
 function notifyMediaConsumers(mediaNode) {
     for (const node of app.graph?._nodes || []) {
-        if (!isCoreNode(node) || mediaHostNode(node) !== mediaNode) continue;
+        if (!isCoreNode(node) || (mediaHostNode(node) !== mediaNode && bridgeHostNode(node) !== mediaNode)) continue;
         syncAudioDurationAuto(node);
         renderEditorFromNode(node);
     }
@@ -1288,7 +1298,9 @@ function upstreamPreviewUrl(node, mediaType, depth = 4, seen = null) {
 // the card with its number (split_nodes._merge_linked), so it takes that
 // card's source id and shows the source's file name and preview.
 function mediaLinkRecords(node) {
-    const host = isCoreNode(node) ? mediaHostNode(node) : isMediaNode(node) ? node : null;
+    // Media · RH sockets, or Media Bridge · RH sockets (fixed: image_3 stays image 3).
+    const host = isCoreNode(node) ? (mediaHostNode(node) || bridgeHostNode(node))
+        : isMediaNode(node) || isBridgeNode(node) ? node : null;
     if (!host || !Array.isArray(host.inputs)) return [];
     const graph = host.graph || app.graph;
     const reference = isReferenceMode(node);
@@ -4916,6 +4928,12 @@ function promptOptimizerResources(node) {
     })];
 }
 
+// "@图片1" / "@Video 2" typed as plain text -> the official <Picture 1> / <Video 2> tags.
+function officialMentionText(text) {
+    const kinds = [["Picture", /@(?:图片|图像|image|picture)\s*(\d+)/gi], ["Video", /@(?:视频|video)\s*(\d+)/gi], ["Audio", /@(?:音频|audio)\s*(\d+)/gi]];
+    return kinds.reduce((value, [tag, pattern]) => value.replace(pattern, (_match, index) => `<${tag} ${index}>`), String(text || ""));
+}
+
 function setPromptFromOptimizedText(node, value) {
     const text = String(value || "").replace(/^```(?:text)?\s*/i, "").replace(/\s*```$/, "").trim();
     const doc = { version: 1, text, parts: promptPartsFromText(node, text) };
@@ -4956,6 +4974,7 @@ async function optimizePromptFromEditor(node) {
         ? node.__h3OptimizerSourcePrompt
         : currentPrompt;
     if (!sourcePrompt.trim()) return;
+    const requestPrompt = officialMentionText(sourcePrompt);
     const mediaCounts = { image: 0, video: 0, audio: 0 };
     resources.forEach((item) => { mediaCounts[item.type] = (mediaCounts[item.type] || 0) + 1; });
     node.__h3OptimizerPending = true;
@@ -4967,7 +4986,7 @@ async function optimizePromptFromEditor(node) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                prompt: sourcePrompt,
+                prompt: requestPrompt,
                 mode: canonicalOption("mode", getWidgetValue(node, "mode", MODE_IMAGE)),
                 seconds: Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Number(getWidgetValue(node, "seconds", 10)) || 10)),
                 ref_image_size: canonicalOption("ref_image_size", getWidgetValue(node, "ref_image_size", REF_IMAGE_DEFAULT)),
@@ -6210,15 +6229,49 @@ async function uploadEmbeddedMediaFile(node, mediaType, ordinal, file) {
     }
 }
 
+const EMBEDDED_MEDIA_EXTENSIONS = Object.freeze({
+    image: /\.(png|jpe?g|webp|gif|bmp)$/i,
+    video: /\.(mp4|webm|mov|mkv|avi|m4v)$/i,
+    audio: /\.(mp3|wav|flac|ogg|m4a|aac|opus|mp4|webm|mov)$/i,
+});
+
+function embeddedMediaFileFits(mediaType, file) {
+    const kind = String(file?.type || "").split("/")[0];
+    if (kind) return kind === mediaType || (mediaType === "audio" && kind === "video");
+    return EMBEDDED_MEDIA_EXTENSIONS[mediaType]?.test(String(file?.name || "")) || false;
+}
+
+// Several files dropped or picked at once fill this card and the ones after it,
+// in file-name order (2 before 10, like the folder view); files past the last
+// card are dropped.  A single file only replaces this card, as before.
+async function uploadEmbeddedMediaFiles(node, mediaType, ordinal, fileList) {
+    const files = Array.from(fileList || []).filter((file) => embeddedMediaFileFits(mediaType, file));
+    if (files.length <= 1) {
+        if (files[0] || fileList?.[0]) await uploadEmbeddedMediaFile(node, mediaType, ordinal, files[0] || fileList[0]);
+        return;
+    }
+    files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    const targets = [];
+    for (let slot = ordinal; slot <= EMBEDDED_MEDIA_LIMITS[mediaType]; slot += 1) {
+        if (!embeddedMediaCell(node, mediaType, slot)?.classList?.contains("is-disabled")) targets.push(slot);
+    }
+    const placed = files.slice(0, targets.length);
+    if (files.length > placed.length) {
+        console.info(`[Easy H3] 拖入 ${files.length} 个文件，从卡片 ${ordinal} 起放得下 ${placed.length} 个，后面的 ${files.length - placed.length} 个已忽略`);
+    }
+    for (const [index, file] of placed.entries()) await uploadEmbeddedMediaFile(node, mediaType, targets[index], file);
+}
+
 function chooseEmbeddedMediaFile(node, mediaType, ordinal) {
     const input = document.createElement("input");
     input.type = "file";
+    input.multiple = true;
     input.accept = EMBEDDED_MEDIA_ACCEPT[mediaType] || "";
     input.style.display = "none";
     input.addEventListener("change", () => {
-        const file = input.files?.[0];
+        const files = Array.from(input.files || []);
         input.remove();
-        if (file) uploadEmbeddedMediaFile(node, mediaType, ordinal, file);
+        if (files.length) uploadEmbeddedMediaFiles(node, mediaType, ordinal, files);
     }, { once: true });
     document.body.append(input);
     input.click();
@@ -6277,8 +6330,8 @@ function createEmbeddedMediaSlot(node, mediaType, ordinal) {
             if (payload.node_id === String(node.id ?? "") && payload.media_type === mediaType) reorderEmbeddedMedia(node, mediaType, payload.ordinal, ordinal);
             return;
         }
-        const file = event.dataTransfer?.files?.[0];
-        if (file) uploadEmbeddedMediaFile(node, mediaType, ordinal, file);
+        const files = event.dataTransfer?.files;
+        if (files?.length) uploadEmbeddedMediaFiles(node, mediaType, ordinal, files);
     });
     return cell;
 }
@@ -7823,6 +7876,18 @@ function installRefmodMentionRefresh(nodeType, nodeData) {
     }
 }
 
+function installMediaBridgeNode(nodeType, nodeData) {
+    if (nodeData?.name !== BRIDGE_CLASS) return;
+    for (const hook of ["onConfigure", "onConnectionsChange", "onRemoved"]) {
+        const previous = nodeType.prototype[hook];
+        nodeType.prototype[hook] = function () {
+            const result = previous?.apply(this, arguments);
+            setTimeout(() => notifyMediaConsumers(this), 0);
+            return result;
+        };
+    }
+}
+
 app.registerExtension({
     name: "FeiHouEasyH3RH",
     // RH change --start--
@@ -7831,6 +7896,7 @@ app.registerExtension({
         nodes: [
             "FeiHouEasyH3RH",
             "FeiHouEasyH3RHMedia",
+            "FeiHouEasyH3RHMediaBridge",
             "FeiHouEasyH3RHSetup",
             "FeiHouEasyH3RHContinuousOutput",
             "FeiHouEasyH3RHContinueOut",
@@ -7870,5 +7936,6 @@ app.registerExtension({
         installDurationCropNode(nodeType, nodeData);
         installNode(nodeType, nodeData);
         installMediaNode(nodeType, nodeData);
+        installMediaBridgeNode(nodeType, nodeData);
     },
 });

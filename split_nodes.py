@@ -131,6 +131,31 @@ class FeiHouEasyH3RHMedia:
         return ({"schema": 1, "source": "feihou_easy_h3_rh_media", "records": _merge_linked(records, items)},)
 
 
+class FeiHouEasyH3RHMediaBridge:
+    CATEGORY = "FeiHou Easy H3"
+    FUNCTION = "pack"
+    RETURN_TYPES = (MEDIA_TYPE,)
+    RETURN_NAMES = ("h3_media",)
+    DESCRIPTION = (
+        "Easy H3 媒体桥接 · RH：用普通连线接入 9 图 / 3 视频 / 3 音频，接到 Setup · RH 的 h3_media（替代 Media · RH 节点）。"
+        "video 可接 VIDEO 或 IMAGE 帧序列（如 VHS 加载视频，帧序列按 24fps）；video_N_audio 是该视频的同步音轨。"
+        "编号按卡位固定：image_3 就是图片 3，前面空着也不顺延。帧率、尺寸在 VHS 里设。"
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {}, "optional": _linked_input_types(MAX_IMAGES, MAX_VIDEOS, MAX_AUDIOS)}
+
+    @staticmethod
+    def pack(**kwargs):
+        # Old standard-edition workflows still send the removed video_fps / video_size widgets.
+        kwargs.pop("video_fps", None)
+        kwargs.pop("video_size", None)
+        items = _linked_items(kwargs, MAX_IMAGES, MAX_VIDEOS, MAX_AUDIOS)
+        # No gallery: only the connected sockets, each on its own fixed number.
+        return ({"schema": 1, "source": "feihou_easy_h3_rh_media_bridge", "records": _merge_linked([], items)},)
+
+
 class FeiHouEasyH3RHSetup(FeiHouEasyH3):
     DESCRIPTION = (
         "RH 生成设置：媒体从独立 Media 输入；其他参数、API 设置、鉴权计费与 RH 主节点相同。"
@@ -141,7 +166,7 @@ class FeiHouEasyH3RHSetup(FeiHouEasyH3):
     def INPUT_TYPES(cls):
         types = FeiHouEasyH3.INPUT_TYPES()
         types["required"] = {
-            "h3_media": (MEDIA_TYPE, {"tooltip": "接 FeiHou Easy H3 Media · RH。"}),
+            "h3_media": (MEDIA_TYPE, {"tooltip": "接 FeiHou Easy H3 Media · RH，或 Media Bridge（媒体桥接）· RH（外接图片/视频/音频）。"}),
             **types["required"],
         }
         return types

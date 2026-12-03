@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.8
+
+- Ported from the standard edition:
+  - New node **FeiHou Easy H3 Media Bridge（媒体桥接）· RH** (`FeiHouEasyH3RHMediaBridge`): ordinary IMAGE / VIDEO / AUDIO links into Setup · RH's `h3_media`, instead of Media · RH. Its sockets are fixed (9 images, 3 videos with `video_N_audio`, 3 audio): `image_3` stays image 3 even when `image_1` and `image_2` are empty. It has no cards; the @ list in Setup shows the connected sockets.
+  - Media · RH: several files dropped onto a card (or picked at once) fill that card and the ones after it in file-name order (2 before 10). Files of another type are skipped, and files past the last card are dropped.
+  - Prompt optimization: the request carries a list of every connected reference with its official tag (`<Picture 1>`, `<Video 1>`, a linked video's soundtrack as the next `<Audio N>` …), so none is dropped from the rewrite. Linked images and videos (Media · RH sockets or Media Bridge · RH) are sent to the optimizer as frames (a video's first, middle and last), like card files. A typed `@图片1` / `@视频2` / `@音频1` is turned into `<Picture 1>` / `<Video 2>` / `<Audio 1>` before the request.
+  - Low-VRAM streamed blocks keep a `forward` patch or block replacements another node already installed, instead of overwriting them, and log what was kept.
+
 ## v1.7
 
 - H3动作迁移预处理 · RH: 原片脸部模糊 now also works for H3 原生 blocks (no Remake): a block without `@mode swap` that writes `@face_blur 1–5` / `auto` blurs the face of reference video 1 before it is encoded as `<Video 1>`. Blocks without `@face_blur` run unblurred as before. Same change as the standard edition.

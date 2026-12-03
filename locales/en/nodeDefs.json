@@ -486,6 +486,14 @@
       }
     }
   },
+  "FeiHouEasyH3RHMediaBridge": {
+    "display_name": "FeiHou Easy H3 Media Bridge · RH",
+    "outputs": {
+      "h3_media": {
+        "name": "H3 Media"
+      }
+    }
+  },
   "FeiHouEasyH3RHContinueOut": {
     "display_name": "FeiHou Easy H3 Continue Out · RH",
     "inputs": {

@@ -495,6 +495,14 @@
       }
     }
   },
+  "FeiHouEasyH3RHMediaBridge": {
+    "display_name": "FeiHou Easy H3 媒体桥接 · RH",
+    "outputs": {
+      "h3_media": {
+        "name": "H3 媒体"
+      }
+    }
+  },
   "FeiHouEasyH3RHContinueOut": {
     "display_name": "FeiHou Easy H3 接续合并 · RH",
     "inputs": {
