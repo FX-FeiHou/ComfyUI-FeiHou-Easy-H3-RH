@@ -50,6 +50,7 @@ from comfy_extras import nodes_audio as comfy_audio_nodes
 from comfy_api.latest import InputImpl
 
 from . import media_options
+from . import prompt_fill
 from . import refmod_compat
 from . import remake as remake_mode
 from . import timed_prompt
@@ -2355,6 +2356,7 @@ def _register_prompt_optimizer_route() -> bool:
 
     from .production_pack import register_routes
     register_routes(routes, _pack_peer_is_local)
+    prompt_fill.register_routes(routes, "/feihou_easy_h3_rh")
 
     # Keep RH endpoints distinct from the standard edition. Both packages may
     # be installed in one ComfyUI instance; sharing a route made the RH prompt
@@ -3064,6 +3066,8 @@ class MiniMaxH3Context:
     motion_placeholder: bool = False
     # H3 动作迁移预处理 (dict or None): remake, face_blur (None / 1-5 / "auto"), face_detector.
     motion_preprocess: Any = None
+    # Setup Lite · RH 反向提示词 (used when cfg > 1 and the sampler node has none).
+    negative_prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -3513,7 +3517,7 @@ def _trim_reference_audio(audio: Mapping, trim_range: Any) -> Mapping:
 
 
 
-DURATION_ALIGNMENT_OPTIONS = ("off", "video1", "video2", "video3", "audio1", "audio2", "audio3")
+DURATION_ALIGNMENT_OPTIONS = ("off", "auto", "video1", "video2", "video3", "audio1", "audio2", "audio3")
 
 
 def _duration_alignment(value: Any) -> str:
@@ -3525,6 +3529,8 @@ def _duration_alignment(value: Any) -> str:
     compact = "".join(str(value).strip().lower().split()).replace("_", "").replace("-", "")
     if compact in {"", "off", "none", "false", "0", "关闭", "关闭对齐"}:
         return "off"
+    if compact in {"auto", "自动"}:
+        return "auto"
     legacy = {
         "true": "audio1", "1": "audio1",
         "audio": "audio1", "参考音频对齐": "audio1", "referenceaudio": "audio1",
@@ -3537,6 +3543,13 @@ def _duration_alignment(value: Any) -> str:
         kind = "video" if match.group(1) in {"video", "视频"} else "audio"
         return f"{kind}{match.group(2)}"
     return "off"
+
+
+def _resolve_auto_alignment(alignment: str, items) -> str:
+    """自动: align to reference video 1 when one is connected, else keep the 秒数 setting."""
+    if alignment != "auto":
+        return alignment
+    return "video1" if any(getattr(item, "media_type", "") == "video" for item in items) else "off"
 
 
 def _alignment_source(alignment: str) -> tuple[str, int] | None:
@@ -4428,7 +4441,7 @@ class FeiHouEasyH3:
                 "aspect_ratio": (list(ASPECT_RATIOS), {"default": ASPECT_WIDESCREEN}),
                 "width": ("INT", {"default": 1344, "min": 32, "max": nodes.MAX_RESOLUTION, "step": 32}),
                 "height": ("INT", {"default": 768, "min": 32, "max": nodes.MAX_RESOLUTION, "step": 32}),
-                "audio_duration_auto": (list(DURATION_ALIGNMENT_OPTIONS), {"default": "off", "tooltip": "自动时长对齐：按所选参考视频/音频的时间截取时长生成；对齐视频时输出该视频的音频，对齐音频时输出该音频。关闭时保持原逻辑。"}),
+                "audio_duration_auto": (list(DURATION_ALIGNMENT_OPTIONS), {"default": "off", "tooltip": "自动时长对齐：自动 = 有参考视频就对齐视频 1，没有就按秒数；按所选参考视频/音频的时间截取时长生成；对齐视频时输出该视频的音频，对齐音频时输出该音频。关闭时保持原逻辑。"}),
                 "seconds": ("FLOAT", {"default": 10.0, "min": MIN_SECONDS, "max": MAX_SECONDS, "step": 0.1}),
                 "advanced": ("BOOLEAN", {"default": False}),
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 1.0}),
@@ -4605,6 +4618,31 @@ class FeiHouEasyH3:
             return images[1], images[0]
         return images[0], images[1]
 
+    @staticmethod
+    def _lite_fill_prompt(prompt, items, fill: dict):
+        """Setup Lite: fill a one-line prompt into six sections with the node's look cards."""
+        if not fill.get("enabled"):
+            return prompt
+        images = sum(1 for item in items if item.media_type == "image")
+        videos = sum(1 for item in items if item.media_type == "video")
+        audios = sum(1 for item in items if item.media_type == "audio")
+        for item in items:
+            if item.media_type != "video":
+                continue
+            try:
+                audios += 1 if _video_parts(item.value)[1] is not None else 0
+            except ValueError:
+                continue
+        if fill.get("no_audio"):
+            audios = 0      # 动作迁移分段「参考视频原声：不送入模型」
+        full = prompt_fill.expand(str(prompt or ""), images, videos, audios, fill.get("looks"))
+        if full is None:
+            if not prompt_fill.is_six_section(str(prompt or "")):
+                _LOGGER.info("Easy H3 Setup Lite: 没有补齐（需要至少一张人物图和一段参考视频），提示词原样发送")
+            return prompt
+        _LOGGER.info("Easy H3 Setup Lite: 提示词已按固定规则补齐成六段式（%d 图 / %d 视频 / %d 音频）", images, videos, audios)
+        return full
+
     @classmethod
     def generate(cls, h3_bundle, mode, prompt, resolution, aspect_ratio, width, height, seconds, advanced, fps, keyframe_role, ref_image_size, reference_mention_mode, audio_duration_auto=False, prompt_optimizer_enabled=False, prompt_optimizer_api_format="auto", prompt_optimizer_api_url="", prompt_optimizer_api_key="", prompt_optimizer_model="", prompt_optimizer_scene_guide="none", force_offload=False, prompt_optimizer_applied=False, embedded_media_json="", extra_pnginfo=None, unique_id=None, api_config=None, low_vram_streamed_attention=False, **kwargs):
         if not isinstance(h3_bundle, MiniMaxH3Bundle):
@@ -4713,6 +4751,10 @@ class FeiHouEasyH3:
                     prompt, sum(1 for item in items if item.media_type == "image"),
                     sum(1 for item in items if item.media_type == "video"),
                     video_audio + sum(1 for item in items if item.media_type == "audio"))
+        lite_fill = kwargs.get("_lite_fill")
+        if isinstance(lite_fill, dict) and mode == MODE_REFERENCE:
+            # Setup Lite · RH 自动补齐: needs the real media counts, so it runs here.
+            prompt = cls._lite_fill_prompt(prompt, items, lite_fill)
         keyframe_images = None
         highres_rebuilder = None
         ref_size_is_match = str(ref_image_size or "").strip().lower() in {"match", "匹配"}
@@ -4722,7 +4764,7 @@ class FeiHouEasyH3:
         reference_map = refmod_compat.reference_map(refmod_data[0], refmod_data[2]) if refmod_data else ""
         if reference_map:
             _LOGGER.info("Easy H3 RH RefMod reference map:\n%s", reference_map)
-        alignment = _duration_alignment(audio_duration_auto)
+        alignment = _resolve_auto_alignment(_duration_alignment(audio_duration_auto), items)
         audio_duration_enabled = alignment != "off"
         requested_audio_seconds = 0.0
         if audio_duration_enabled:
